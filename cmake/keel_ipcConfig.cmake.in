@@ -1,0 +1,13 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(keel)
+if(NOT WIN32 AND NOT EMSCRIPTEN)
+    find_dependency(Threads)
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/keel_ipcTargets.cmake")
+if(TARGET keel::keel_ipc AND NOT TARGET keel::ipc)
+    add_library(keel::ipc ALIAS keel::keel_ipc)
+endif()
+check_required_components(keel_ipc)
