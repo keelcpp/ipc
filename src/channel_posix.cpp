@@ -6,7 +6,7 @@
 #include "keel/format.h"
 #include "keel/sync.h"
 
-#include <errno.h>
+#include <errno.h> // keel-lint: ignore
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>

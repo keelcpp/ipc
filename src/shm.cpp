@@ -11,7 +11,7 @@
 #endif
 #include <windows.h>
 #elif !defined(__EMSCRIPTEN__)
-#include <errno.h>
+#include <errno.h> // keel-lint: ignore
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>

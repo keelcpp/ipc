@@ -21,7 +21,7 @@ if(NOT TARGET keel::keel)
     FetchContent_Declare(
         keel
         GIT_REPOSITORY https://github.com/keelcpp/keel.git
-        GIT_TAG        1ab4765c8c79f29ee2e705061829ead5deb243df
+        GIT_TAG        4083137de49183ec5ba9893490fcb6911f28702d
     )
     FetchContent_MakeAvailable(keel)
 endif()
@@ -80,11 +80,14 @@ endif()
 if(COMMAND keel_enforce_guidelines)
     keel_enforce_guidelines(keel_ipc
         SCOPE ALL
+        BAN_STL ON
         BAN_RAW_INTS ALL
         BAN_RAW_FLOATS ALL
+        BAN_ARITHMETIC_STATIC_CAST ALL
         ALLOW_STDEXCEPT OFF
         ALLOW_STDEXCEPT_IN_HEADERS OFF
         HEADERS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        SCAN_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/src"
         STANDALONE_HEADERS ${KEEL_IPC_BUILD_TESTS}
         TEST_NAME test_guidelines_headers
         WARNINGS ON
@@ -126,8 +129,10 @@ if(KEEL_IPC_BUILD_TESTS)
     if(COMMAND keel_enforce_guidelines)
         keel_enforce_guidelines(test_ipc
             SCOPE ALL
+            BAN_STL ON
             BAN_RAW_INTS ALL
             BAN_RAW_FLOATS ALL
+            BAN_ARITHMETIC_STATIC_CAST ALL
             ALLOW_STDEXCEPT OFF
             ALLOW_STDEXCEPT_IN_HEADERS OFF
             WARNINGS ON
