@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(keel_ipc VERSION 1.0.0 LANGUAGES CXX)
+project(keel_ipc VERSION 1.0.1 LANGUAGES CXX)
 
 option(KEEL_IPC_NO_EXCEPTIONS_RTTI "Compile keel_ipc without C++ exceptions and RTTI" OFF)
 option(KEEL_IPC_BUILD_TESTS "Build keel_ipc unit tests and header purity checks" ${PROJECT_IS_TOP_LEVEL})
@@ -21,7 +21,7 @@ if(NOT TARGET keel::keel)
     FetchContent_Declare(
         keel
         GIT_REPOSITORY https://github.com/keelcpp/keel.git
-        GIT_TAG        4083137de49183ec5ba9893490fcb6911f28702d
+        GIT_TAG        d4b655bf701393f2c079b99e891b10a01229cca9
     )
     FetchContent_MakeAvailable(keel)
 endif()

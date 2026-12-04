@@ -272,87 +272,103 @@ public:
     }
 
     [[nodiscard]] Result<u8> read_u8() noexcept {
-        KEEL_TRY_ASSIGN(const ByteRef b, read_bytes(1u));
-        return b[0];
+        const Result<ByteRef> b = read_bytes(1u);
+        if (!b.is_ok()) [[unlikely]] return b.error();
+        return (*b)[0];
     }
 
     [[nodiscard]] Result<i8> read_i8() noexcept {
-        KEEL_TRY_ASSIGN(const u8 v, read_u8());
-        return as<i8>(v);
+        const Result<u8> v = read_u8();
+        if (!v.is_ok()) [[unlikely]] return v.error();
+        return as<i8>(*v);
     }
 
     [[nodiscard]] Result<bool> read_bool() noexcept {
-        KEEL_TRY_ASSIGN(const u8 v, read_u8());
-        if (v > u8{1}) return Error{ErrorCode::InvalidData, 0};
-        return v != u8{0};
+        const Result<u8> v = read_u8();
+        if (!v.is_ok()) [[unlikely]] return v.error();
+        if (*v > u8{1}) return Error{ErrorCode::InvalidData, 0};
+        return *v != u8{0};
     }
 
     [[nodiscard]] Result<u16> read_u16() noexcept {
-        KEEL_TRY_ASSIGN(const ByteRef b, read_bytes(2u));
-        return read_le16(b.data());
+        const Result<ByteRef> b = read_bytes(2u);
+        if (!b.is_ok()) [[unlikely]] return b.error();
+        return read_le16(b->data());
     }
 
     [[nodiscard]] Result<i16> read_i16() noexcept {
-        KEEL_TRY_ASSIGN(const u16 v, read_u16());
-        return as<i16>(v);
+        const Result<u16> v = read_u16();
+        if (!v.is_ok()) [[unlikely]] return v.error();
+        return as<i16>(*v);
     }
 
     [[nodiscard]] Result<u32> read_u32() noexcept {
-        KEEL_TRY_ASSIGN(const ByteRef b, read_bytes(4u));
-        return read_le32(b.data());
+        const Result<ByteRef> b = read_bytes(4u);
+        if (!b.is_ok()) [[unlikely]] return b.error();
+        return read_le32(b->data());
     }
 
     [[nodiscard]] Result<i32> read_i32() noexcept {
-        KEEL_TRY_ASSIGN(const u32 v, read_u32());
-        return as<i32>(v);
+        const Result<u32> v = read_u32();
+        if (!v.is_ok()) [[unlikely]] return v.error();
+        return as<i32>(*v);
     }
 
     [[nodiscard]] Result<u64> read_u64() noexcept {
-        KEEL_TRY_ASSIGN(const ByteRef b, read_bytes(8u));
-        return read_le64(b.data());
+        const Result<ByteRef> b = read_bytes(8u);
+        if (!b.is_ok()) [[unlikely]] return b.error();
+        return read_le64(b->data());
     }
 
     [[nodiscard]] Result<i64> read_i64() noexcept {
-        KEEL_TRY_ASSIGN(const u64 v, read_u64());
-        return as<i64>(v);
+        const Result<u64> v = read_u64();
+        if (!v.is_ok()) [[unlikely]] return v.error();
+        return as<i64>(*v);
     }
 
     [[nodiscard]] Result<f32> read_f32() noexcept {
-        KEEL_TRY_ASSIGN(const u32 bits, read_u32());
-        return keel::bit_cast<f32>(bits);
+        const Result<u32> bits = read_u32();
+        if (!bits.is_ok()) [[unlikely]] return bits.error();
+        return keel::bit_cast<f32>(*bits);
     }
 
     [[nodiscard]] Result<f64> read_f64() noexcept {
-        KEEL_TRY_ASSIGN(const u64 bits, read_u64());
-        return keel::bit_cast<f64>(bits);
+        const Result<u64> bits = read_u64();
+        if (!bits.is_ok()) [[unlikely]] return bits.error();
+        return keel::bit_cast<f64>(*bits);
     }
 
     [[nodiscard]] Result<ByteRef> read_blob() noexcept {
-        KEEL_TRY_ASSIGN(const u32 len, read_u32());
-        return read_bytes(as<usize>(len));
+        const Result<u32> len = read_u32();
+        if (!len.is_ok()) [[unlikely]] return len.error();
+        return read_bytes(as<usize>(*len));
     }
 
     [[nodiscard]] Result<StringRef> read_str() noexcept {
-        KEEL_TRY_ASSIGN(const ByteRef b, read_blob());
-        return StringRef(reinterpret_cast<const char*>(b.data()), b.size());
+        const Result<ByteRef> b = read_blob();
+        if (!b.is_ok()) [[unlikely]] return b.error();
+        return StringRef(reinterpret_cast<const char*>(b->data()), b->size());
     }
 
     [[nodiscard]] Result<ByteRef> read_raw_slice_bytes(usize elem_size, u32& out_count) noexcept {
-        KEEL_TRY_ASSIGN(const u32 count, read_u32());
-        const Optional<usize> total = checked_mul<usize>(as<usize>(count), elem_size);
+        const Result<u32> count = read_u32();
+        if (!count.is_ok()) [[unlikely]] return count.error();
+        const Optional<usize> total = checked_mul<usize>(as<usize>(*count), elem_size);
         if (!total.has_value()) return Error{ErrorCode::Overflow, 0};
-        KEEL_TRY_ASSIGN(const ByteRef raw, read_bytes(*total));
-        out_count = count;
-        return raw;
+        const Result<ByteRef> raw = read_bytes(*total);
+        if (!raw.is_ok()) [[unlikely]] return raw.error();
+        out_count = *count;
+        return *raw;
     }
 
     template <typename T>
         requires IsWireSafe<T>
     [[nodiscard]] Result<T> read_pod() noexcept {
-        KEEL_TRY_ASSIGN(const ByteRef raw, read_bytes(sizeof(T)));
+        const Result<ByteRef> raw = read_bytes(sizeof(T));
+        if (!raw.is_ok()) [[unlikely]] return raw.error();
         T out{};
         if constexpr (sizeof(T) > 0u) {
-            mem_copy(addressof(out), raw.data(), sizeof(T));
+            mem_copy(addressof(out), raw->data(), sizeof(T));
         }
         return out;
     }
@@ -361,11 +377,12 @@ public:
         requires IsWireSafe<T>
     [[nodiscard]] Result<Array<T>> read_array(Allocator* alloc = nullptr) {
         u32 count = 0;
-        KEEL_TRY_ASSIGN(const ByteRef raw, read_raw_slice_bytes(sizeof(T), count));
+        const Result<ByteRef> raw = read_raw_slice_bytes(sizeof(T), count);
+        if (!raw.is_ok()) [[unlikely]] return raw.error();
         Array<T> out(alloc);
         if (count > 0u) {
             out.resize(as<usize>(count));
-            mem_copy(out.data(), raw.data(), raw.size());
+            mem_copy(out.data(), raw->data(), raw->size());
         }
         return out;
     }
