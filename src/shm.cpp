@@ -225,8 +225,7 @@ Result<ShmRegion> ShmRegion::create(StringRef name, usize size, Allocator* alloc
     impl->map_handle = mh;
     return ShmRegion(impl);
 #elif defined(__EMSCRIPTEN__)
-    (void)total_size;
-    (void)a;
+    keel::unused(total_size, a);
     return Error{ErrorCode::NotSupported, 0};
 #else
     const String clean = detail::sanitize_name(name, a);
@@ -320,8 +319,7 @@ Result<ShmRegion> ShmRegion::open(StringRef name, ShmAccess access, Allocator* a
     impl->map_handle = mh;
     return ShmRegion(impl);
 #elif defined(__EMSCRIPTEN__)
-    (void)access;
-    (void)a;
+    keel::unused(access, a);
     return Error{ErrorCode::NotSupported, 0};
 #else
     const String clean = detail::sanitize_name(name, a);

@@ -277,7 +277,7 @@ void test_in_memory_pair_and_wake_callback() {
             w.write_u32(i * 2u);
             auto fr = w.finish_frame(rx.value().msg_type, rx.value().request_id);
             if (fr.is_ok()) {
-                (void)b.send(fr.value());
+                keel::discard(b.send(fr.value()));
             }
         }
         auto closed_rx = b.recv();
@@ -491,8 +491,7 @@ void test_shared_memory() {
 } // namespace
 
 int main(int argc, char** argv) {
-    (void)argc;
-    (void)argv;
+    keel::unused(argc, argv);
 
     test_frame_header_and_stream_decoder();
     test_wire_writer_reader();

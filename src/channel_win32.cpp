@@ -190,7 +190,7 @@ struct WinPipeChannel : IpcChannel::Impl {
             if (wr != WAIT_OBJECT_0) {
                 CancelIoEx(ch->pipe, &ov);
                 DWORD dummy = 0u;
-                (void)GetOverlappedResult(ch->pipe, &ov, &dummy, TRUE);
+                keel::discard(GetOverlappedResult(ch->pipe, &ov, &dummy, TRUE));
                 return Error{ErrorCode::EndOfFile, 0};
             }
             if (!GetOverlappedResult(ch->pipe, &ov, &written, FALSE)) {
@@ -271,7 +271,7 @@ Error win_pipe_send(IpcChannel::Impl* base, u16 msg_type, u32 request_id, ByteRe
             if (wr != WAIT_OBJECT_0) {
                 CancelIoEx(ch->pipe, &ov);
                 DWORD dummy = 0u;
-                (void)GetOverlappedResult(ch->pipe, &ov, &dummy, TRUE);
+                keel::discard(GetOverlappedResult(ch->pipe, &ov, &dummy, TRUE));
                 return Error{ErrorCode::EndOfFile, 0};
             }
             if (!GetOverlappedResult(ch->pipe, &ov, &nread, FALSE)) {
@@ -408,9 +408,7 @@ Result<Frame> win_pipe_recv(IpcChannel::Impl* base, u64 timeout_ms, Allocator* a
 }
 
 void win_pipe_set_wake(IpcChannel::Impl* base, WakeCallback fn, void* user_data) noexcept {
-    (void)base;
-    (void)fn;
-    (void)user_data;
+    keel::unused(base, fn, user_data);
 }
 
 bool win_pipe_is_open(const IpcChannel::Impl* base) noexcept {
@@ -632,7 +630,7 @@ Result<IpcChannel> connect_os_channel(StringRef endpoint, const ChannelOptions& 
         );
         if (h != INVALID_HANDLE_VALUE) {
             DWORD mode = PIPE_READMODE_BYTE;
-            (void)SetNamedPipeHandleState(h, &mode, nullptr, nullptr);
+            keel::discard(SetNamedPipeHandleState(h, &mode, nullptr, nullptr));
             return make_win_channel(h, opts, a);
         }
         const DWORD err = GetLastError();
@@ -645,7 +643,7 @@ Result<IpcChannel> connect_os_channel(StringRef endpoint, const ChannelOptions& 
             }
             if (err == ERROR_PIPE_BUSY) {
                 const DWORD wait_slice = as<DWORD>(min<u64>(rem, 100ULL));
-                (void)WaitNamedPipeW(wpath.data(), wait_slice);
+                keel::discard(WaitNamedPipeW(wpath.data(), wait_slice));
             } else {
                 sleep_ms(1u);
             }

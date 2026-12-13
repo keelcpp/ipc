@@ -67,17 +67,17 @@ namespace {
 
 [[nodiscard]] bool create_wake_pipe(i32 fds[2]) noexcept {
     if (pipe(fds) != 0) return false;
-    (void)set_nonblocking(fds[0], true);
-    (void)set_nonblocking(fds[1], true);
-    (void)fcntl(fds[0], F_SETFD, FD_CLOEXEC);
-    (void)fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+    keel::discard(set_nonblocking(fds[0], true));
+    keel::discard(set_nonblocking(fds[1], true));
+    keel::discard(fcntl(fds[0], F_SETFD, FD_CLOEXEC));
+    keel::discard(fcntl(fds[1], F_SETFD, FD_CLOEXEC));
     return true;
 }
 
 void signal_wake_pipe(i32 write_fd) noexcept {
     if (write_fd < 0) return;
     const u8 b = 1u;
-    (void)::write(write_fd, &b, 1u);
+    keel::discard(::write(write_fd, &b, 1u));
 }
 
 struct UnixSocketChannel : IpcChannel::Impl {
@@ -273,9 +273,7 @@ Result<Frame> unix_recv(IpcChannel::Impl* base, u64 timeout_ms, Allocator* alloc
 }
 
 void unix_set_wake(IpcChannel::Impl* base, WakeCallback fn, void* user_data) noexcept {
-    (void)base;
-    (void)fn;
-    (void)user_data;
+    keel::unused(base, fn, user_data);
 }
 
 bool unix_is_open(const IpcChannel::Impl* base) noexcept {
@@ -319,11 +317,11 @@ const detail::ChannelOps kUnixOps = {
 
 [[nodiscard]] Result<IpcChannel> make_unix_channel(i32 fd, const ChannelOptions& opts, Allocator* alloc) {
     Allocator* a = alloc ? alloc : default_allocator();
-    (void)set_nonblocking(fd, true);
-    (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+    keel::discard(set_nonblocking(fd, true));
+    keel::discard(fcntl(fd, F_SETFD, FD_CLOEXEC));
 #if defined(SO_NOSIGPIPE)
     const i32 one = 1;
-    (void)::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+    keel::discard(::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one)));
 #endif
     auto* ch = a->create<UnixSocketChannel>(&kUnixOps, a, fd, opts);
     if (!create_wake_pipe(ch->wake_fds)) {
@@ -471,7 +469,7 @@ const detail::ListenerOps kUnixListenerOps = {
     }
     const i32 probe_fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
     if (probe_fd < 0) return false;
-    (void)set_nonblocking(probe_fd, true);
+    keel::discard(set_nonblocking(probe_fd, true));
     const i32 cr = ::connect(probe_fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
     const i32 err = errno;
     ::close(probe_fd);
@@ -527,8 +525,8 @@ Result<IpcListener> bind_os_listener(StringRef endpoint, const ChannelOptions& o
     const i32 fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return map_errno(errno);
 
-    (void)set_nonblocking(fd, true);
-    (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+    keel::discard(set_nonblocking(fd, true));
+    keel::discard(fcntl(fd, F_SETFD, FD_CLOEXEC));
 
     addr.sun_family = AF_UNIX;
     mem_copy(addr.sun_path, sock_path.data(), sock_path.size());
@@ -537,7 +535,7 @@ Result<IpcListener> bind_os_listener(StringRef endpoint, const ChannelOptions& o
     if (::bind(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0) {
         const i32 bind_err = errno;
         if (bind_err == EADDRINUSE && is_stale_unix_socket(sock_path.c_str(), addr)) {
-            (void)::unlink(sock_path.c_str());
+            keel::discard(::unlink(sock_path.c_str()));
             if (::bind(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0) {
                 const Error err = map_errno(errno);
                 ::close(fd);

@@ -43,7 +43,7 @@ EMSCRIPTEN_KEEPALIVE void keel_ipc_wasm_on_message(WasmWorkerChannel* ch, const 
     void* wake_ud = nullptr;
     {
         LockGuard<Mutex> guard(ch->rx_mutex);
-        (void)ch->decoder.feed(ByteRef(data, as<usize>(len)));
+        keel::discard(ch->decoder.feed(ByteRef(data, as<usize>(len))));
         wake_fn = ch->on_wake;
         wake_ud = ch->wake_user_data;
     }
@@ -146,7 +146,7 @@ Result<Frame> wasm_recv(IpcChannel::Impl* base, u64 timeout_ms, Allocator* alloc
     auto got = wasm_try_recv(base, alloc);
     if (got.is_err()) return got.error();
     if (got.value().has_value()) return keel::move(*got.value());
-    (void)timeout_ms;
+    keel::unused(timeout_ms);
     return Error{ErrorCode::WouldBlock, 0};
 }
 
@@ -190,16 +190,12 @@ const detail::ChannelOps kWasmOps = {
 namespace detail {
 
 Result<IpcChannel> connect_os_channel(StringRef endpoint, const ChannelOptions& opts, Allocator* alloc) {
-    (void)endpoint;
-    (void)opts;
-    (void)alloc;
+    keel::unused(endpoint, opts, alloc);
     return Error{ErrorCode::NotSupported, 0};
 }
 
 Result<IpcListener> bind_os_listener(StringRef endpoint, const ChannelOptions& opts, Allocator* alloc) {
-    (void)endpoint;
-    (void)opts;
-    (void)alloc;
+    keel::unused(endpoint, opts, alloc);
     return Error{ErrorCode::NotSupported, 0};
 }
 
@@ -250,15 +246,12 @@ Result<IpcChannel> spawn_wasm_worker_channel(
     const ChannelOptions& opts,
     Allocator* alloc
 ) {
-    (void)worker_script_url;
-    (void)opts;
-    (void)alloc;
+    keel::unused(worker_script_url, opts, alloc);
     return Error{ErrorCode::NotSupported, 0};
 }
 
 Result<IpcChannel> bind_wasm_worker_channel(const ChannelOptions& opts, Allocator* alloc) {
-    (void)opts;
-    (void)alloc;
+    keel::unused(opts, alloc);
     return Error{ErrorCode::NotSupported, 0};
 }
 
