@@ -8,6 +8,7 @@
 #include "keel/optional.h"
 #include "keel/ref.h"
 #include "keel/result.h"
+#include "keel/smart_ptr.h"
 #include "keel/string.h"
 
 namespace keel {
@@ -511,12 +512,12 @@ public:
     struct Impl;
 
     ShmRegion() noexcept = default;
-    ~ShmRegion() noexcept;
+    ~ShmRegion() noexcept = default;
 
     ShmRegion(const ShmRegion&) = delete;
     ShmRegion& operator=(const ShmRegion&) = delete;
-    ShmRegion(ShmRegion&& other) noexcept : m_impl(other.m_impl) { other.m_impl = nullptr; }
-    ShmRegion& operator=(ShmRegion&& other) noexcept;
+    ShmRegion(ShmRegion&& other) noexcept = default;
+    ShmRegion& operator=(ShmRegion&& other) noexcept = default;
 
     [[nodiscard]] static Result<ShmRegion> create(
         StringRef name,
@@ -547,9 +548,9 @@ public:
     void close() noexcept;
 
 private:
-    explicit ShmRegion(Impl* impl) noexcept : m_impl(impl) {}
+    explicit ShmRegion(FixedPtr<Impl, 128> impl) noexcept : m_impl(keel::move(impl)) {}
 
-    Impl* m_impl = nullptr;
+    FixedPtr<Impl, 128> m_impl;
 };
 
 } // namespace keel::ipc

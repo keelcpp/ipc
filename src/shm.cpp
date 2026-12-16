@@ -1,5 +1,6 @@
 #include "ipc_internal.hpp"
 
+#include "keel/arena.h"
 #include "keel/format.h"
 
 #if defined(_WIN32)
@@ -102,7 +103,6 @@ namespace {
 } // namespace
 
 struct ShmRegion::Impl {
-    Allocator* alloc = nullptr;
     String name_str{};
     ShmAccess access_mode = ShmAccess::ReadOnly;
     usize user_size = 0u;
@@ -116,8 +116,39 @@ struct ShmRegion::Impl {
     bool is_creator = false;
 #endif
 
-    Impl(Allocator* a, String n, ShmAccess acc) noexcept
-        : alloc(a), name_str(keel::move(n)), access_mode(acc) {}
+    Impl(String n, ShmAccess acc) noexcept
+        : name_str(keel::move(n)), access_mode(acc) {}
+
+    Impl(Impl&& other) noexcept
+        : name_str(keel::move(other.name_str)),
+          access_mode(other.access_mode),
+          user_size(other.user_size),
+          total_size(other.total_size),
+          base(other.base)
+#if defined(_WIN32)
+          ,
+          map_handle(other.map_handle)
+#elif !defined(__EMSCRIPTEN__)
+          ,
+          os_name(keel::move(other.os_name)),
+          fd(other.fd),
+          is_creator(other.is_creator)
+#endif
+    {
+        other.user_size = 0u;
+        other.total_size = 0u;
+        other.base = nullptr;
+#if defined(_WIN32)
+        other.map_handle = nullptr;
+#elif !defined(__EMSCRIPTEN__)
+        other.fd = -1;
+        other.is_creator = false;
+#endif
+    }
+
+    Impl(const Impl&) = delete;
+    Impl& operator=(const Impl&) = delete;
+    Impl& operator=(Impl&&) = delete;
 
     ~Impl() noexcept { close_handles(); }
 
@@ -150,26 +181,6 @@ struct ShmRegion::Impl {
     }
 };
 
-ShmRegion::~ShmRegion() noexcept {
-    if (m_impl) {
-        Allocator* a = m_impl->alloc;
-        a->destroy(m_impl);
-        m_impl = nullptr;
-    }
-}
-
-ShmRegion& ShmRegion::operator=(ShmRegion&& other) noexcept {
-    if (this != &other) {
-        if (m_impl) {
-            Allocator* a = m_impl->alloc;
-            a->destroy(m_impl);
-        }
-        m_impl = other.m_impl;
-        other.m_impl = nullptr;
-    }
-    return *this;
-}
-
 Result<ShmRegion> ShmRegion::create(StringRef name, usize size, Allocator* alloc) {
     if (name.empty() || size == 0u) {
         return Error{ErrorCode::InvalidArgument, 0};
@@ -182,9 +193,10 @@ Result<ShmRegion> ShmRegion::create(StringRef name, usize size, Allocator* alloc
     Allocator* a = alloc ? alloc : default_allocator();
 
 #if defined(_WIN32)
-    const String clean = detail::sanitize_name(name, a);
-    const String os_name = keel::format_alloc(a, "Local\\keel_shm_{}", clean);
-    KEEL_TRY_ASSIGN(const Array<wchar_t> wname, shm_utf8_to_wide_z(os_name.as_ref(), a));
+    ArenaTemp scratch = get_scratch(a);
+    const String clean = detail::sanitize_name(name, scratch.allocator());
+    const String os_name = keel::format_alloc(scratch.allocator(), "Local\\keel_shm_{}", clean);
+    KEEL_TRY_ASSIGN(const Array<wchar_t> wname, shm_utf8_to_wide_z(os_name.as_ref(), scratch.allocator()));
 
     const u64 total_u64 = as<u64>(total_size);
     const DWORD size_high = as<DWORD>(total_u64 >> 32u);
@@ -218,17 +230,18 @@ Result<ShmRegion> ShmRegion::create(StringRef name, usize size, Allocator* alloc
     write_le64(raw + 0u, detail::kShmMagic);
     write_le64(raw + 8u, as<u64>(size));
 
-    auto* impl = a->create<Impl>(a, String::from(name, a), ShmAccess::ReadWrite);
+    auto impl = FixedPtr<Impl, 128>::make<Impl>(String::from(name, a), ShmAccess::ReadWrite);
     impl->user_size = size;
     impl->total_size = total_size;
     impl->base = raw;
     impl->map_handle = mh;
-    return ShmRegion(impl);
+    return ShmRegion(keel::move(impl));
 #elif defined(__EMSCRIPTEN__)
     keel::unused(total_size, a);
     return Error{ErrorCode::NotSupported, 0};
 #else
-    const String clean = detail::sanitize_name(name, a);
+    ArenaTemp scratch = get_scratch(a);
+    const String clean = detail::sanitize_name(name, scratch.allocator());
     String os_name = keel::format_alloc(a, "/keel_shm_{}", clean);
 
     const i32 fd = ::shm_open(os_name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
@@ -254,14 +267,14 @@ Result<ShmRegion> ShmRegion::create(StringRef name, usize size, Allocator* alloc
     write_le64(raw + 0u, detail::kShmMagic);
     write_le64(raw + 8u, as<u64>(size));
 
-    auto* impl = a->create<Impl>(a, String::from(name, a), ShmAccess::ReadWrite);
+    auto impl = FixedPtr<Impl, 128>::make<Impl>(String::from(name, a), ShmAccess::ReadWrite);
     impl->user_size = size;
     impl->total_size = total_size;
     impl->base = raw;
     impl->os_name = keel::move(os_name);
     impl->fd = fd;
     impl->is_creator = true;
-    return ShmRegion(impl);
+    return ShmRegion(keel::move(impl));
 #endif
 }
 
@@ -272,9 +285,10 @@ Result<ShmRegion> ShmRegion::open(StringRef name, ShmAccess access, Allocator* a
     Allocator* a = alloc ? alloc : default_allocator();
 
 #if defined(_WIN32)
-    const String clean = detail::sanitize_name(name, a);
-    const String os_name = keel::format_alloc(a, "Local\\keel_shm_{}", clean);
-    KEEL_TRY_ASSIGN(const Array<wchar_t> wname, shm_utf8_to_wide_z(os_name.as_ref(), a));
+    ArenaTemp scratch = get_scratch(a);
+    const String clean = detail::sanitize_name(name, scratch.allocator());
+    const String os_name = keel::format_alloc(scratch.allocator(), "Local\\keel_shm_{}", clean);
+    KEEL_TRY_ASSIGN(const Array<wchar_t> wname, shm_utf8_to_wide_z(os_name.as_ref(), scratch.allocator()));
 
     const DWORD desired_access = (access == ShmAccess::ReadWrite) ? FILE_MAP_ALL_ACCESS : FILE_MAP_READ;
     const HANDLE mh = OpenFileMappingW(desired_access, FALSE, wname.data());
@@ -312,18 +326,19 @@ Result<ShmRegion> ShmRegion::open(StringRef name, ShmAccess access, Allocator* a
         return err;
     }
 
-    auto* impl = a->create<Impl>(a, String::from(name, a), access);
+    auto impl = FixedPtr<Impl, 128>::make<Impl>(String::from(name, a), access);
     impl->user_size = user_size;
     impl->total_size = total_size;
     impl->base = static_cast<u8*>(full_view);
     impl->map_handle = mh;
-    return ShmRegion(impl);
+    return ShmRegion(keel::move(impl));
 #elif defined(__EMSCRIPTEN__)
     keel::unused(access, a);
     return Error{ErrorCode::NotSupported, 0};
 #else
-    const String clean = detail::sanitize_name(name, a);
-    String os_name = keel::format_alloc(a, "/keel_shm_{}", clean);
+    ArenaTemp scratch = get_scratch(a);
+    const String clean = detail::sanitize_name(name, scratch.allocator());
+    const String os_name = keel::format_alloc(scratch.allocator(), "/keel_shm_{}", clean);
 
     const i32 oflag = (access == ShmAccess::ReadWrite) ? O_RDWR : O_RDONLY;
     const i32 fd = ::shm_open(os_name.c_str(), oflag, 0600);
@@ -376,14 +391,13 @@ Result<ShmRegion> ShmRegion::open(StringRef name, ShmAccess access, Allocator* a
         return err;
     }
 
-    auto* impl = a->create<Impl>(a, String::from(name, a), access);
+    auto impl = FixedPtr<Impl, 128>::make<Impl>(String::from(name, a), access);
     impl->user_size = user_size;
     impl->total_size = total_size;
     impl->base = static_cast<u8*>(full_view);
-    impl->os_name = keel::move(os_name);
     impl->fd = fd;
     impl->is_creator = false;
-    return ShmRegion(impl);
+    return ShmRegion(keel::move(impl));
 #endif
 }
 

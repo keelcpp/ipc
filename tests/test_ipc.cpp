@@ -482,8 +482,17 @@ void test_shared_memory() {
     CHECK((reinterpret_cast<keel::usize>(reader.data()) % keel::kSimdAlign) == 0u);
     CHECK(keel::mem_eq(reader.data(), creator.data(), kBytes));
 
-    reader.close();
+    // Verify move-assignment on live inline FixedPtr<Impl, 128> (replacing an already-open ShmRegion cleanly)
+    auto reader2_res = ShmRegion::open(shm_name.as_ref(), ShmAccess::ReadOnly);
+    CHECK(reader2_res.is_ok());
+    ShmRegion assigned = keel::move(reader2_res.value());
+    CHECK(assigned.is_open());
+    assigned = keel::move(reader);
     CHECK(!reader.is_open());
+    CHECK(assigned.is_open() && assigned.size() == kBytes && keel::mem_eq(assigned.data(), creator.data(), kBytes));
+
+    assigned.close();
+    CHECK(!assigned.is_open());
     creator.close();
     CHECK(!creator.is_open());
 }
