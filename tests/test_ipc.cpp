@@ -5,6 +5,7 @@
 #include "keel/complex.h"
 #include "keel/format.h"
 #include "keel/math.h"
+#include "keel/sync.h"
 #include "keel/thread.h"
 #include "keel/time.h"
 
@@ -436,6 +437,91 @@ void test_os_channel_and_listener() {
         const keel::u64 elapsed_ms = (keel::monotonic_ns() - t0) / 1000000ULL;
         CHECK(elapsed_ms < 500ULL);
     }
+
+    // Real OS pipe/socket wake callback delivers frames immediately and preserves queued frames across peer close
+    {
+        struct WakeState {
+            keel::Mutex mutex{};
+            keel::CondVar cv{};
+            keel::Atomic<keel::u32> count{0u};
+        } wake_state;
+
+        auto on_os_wake = [](void* ud) {
+            auto* st = static_cast<WakeState*>(ud);
+            {
+                keel::LockGuard<keel::Mutex> g(st->mutex);
+                st->count.fetch_add(1u, keel::MemoryOrder::AcqRel);
+            }
+            st->cv.notify_all();
+        };
+
+        auto wc_res = IpcChannel::connect(listener.endpoint());
+        CHECK(wc_res.is_ok());
+        IpcChannel wc = keel::move(wc_res.value());
+        auto ws_res = listener.accept_timeout(2000ULL);
+        CHECK(ws_res.is_ok());
+        IpcChannel ws = keel::move(ws_res.value());
+
+        wc.set_wake_callback(on_os_wake, &wake_state);
+
+        const keel::u64 t_start = keel::monotonic_ns();
+        auto sender = keel::Thread::spawn([&ws]() {
+            keel::sleep_ms(15u);
+            for (keel::u32 i = 1u; i <= 3u; ++i) {
+                keel::discard(ws.send(77u, i, keel::ByteRef{}));
+            }
+            keel::sleep_ms(10u);
+            ws.close();
+        });
+        CHECK(sender.is_ok());
+
+        {
+            keel::UniqueLock<keel::Mutex> lock(wake_state.mutex);
+            const bool woke = wake_state.cv.wait_for_ms(lock, 250ULL, [&]() {
+                return wake_state.count.load(keel::MemoryOrder::Acquire) >= 1u;
+            });
+            CHECK(woke);
+        }
+        const keel::u64 first_wake_ms = (keel::monotonic_ns() - t_start) / 1000000ULL;
+        CHECK(first_wake_ms < 100ULL);
+
+        sender.value().join();
+
+        // A failed write (peer EOF) while queued frames remain in rx_queue must NOT drop them or mark closed early.
+        keel::discard(wc.send(88u, 1u, keel::ByteRef{}));
+
+        keel::u32 got = 0u;
+        const keel::u64 drain_deadline = keel::monotonic_ns() + 1000ULL * 1000000ULL;
+        while (got < 3u && keel::monotonic_ns() < drain_deadline) {
+            auto tr = wc.try_recv();
+            CHECK(tr.is_ok());
+            if (tr.is_ok() && tr.value().has_value()) {
+                ++got;
+                CHECK(tr.value()->msg_type == 77u);
+                CHECK(tr.value()->request_id == got);
+                CHECK(wc.is_open());
+            } else {
+                keel::sleep_ms(1u);
+            }
+        }
+        CHECK(got == 3u);
+
+        bool saw_eof = false;
+        const keel::u64 eof_deadline = keel::monotonic_ns() + 1000ULL * 1000000ULL;
+        while (!saw_eof && keel::monotonic_ns() < eof_deadline) {
+            auto tr = wc.try_recv();
+            if (tr.is_err() && tr.error().code == keel::ErrorCode::EndOfFile) {
+                saw_eof = true;
+                break;
+            }
+            keel::sleep_ms(1u);
+        }
+        CHECK(saw_eof);
+        CHECK(!wc.is_open());
+        wc.set_wake_callback(nullptr, nullptr);
+        wc.close();
+    }
+
     {
         auto blocked_accept = keel::Thread::spawn([&]() {
             auto r = listener.accept();

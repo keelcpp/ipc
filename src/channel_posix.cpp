@@ -4,7 +4,9 @@
 
 #include "keel/atomic.h"
 #include "keel/format.h"
+#include "keel/ring.h"
 #include "keel/sync.h"
+#include "keel/thread.h"
 
 #include <errno.h> // keel-lint: ignore
 #include <fcntl.h>
@@ -82,6 +84,7 @@ void signal_wake_pipe(i32 write_fd) noexcept {
 
 struct UnixSocketChannel : IpcChannel::Impl {
     static constexpr usize kReadScratchBytes = 32768u;
+    static constexpr usize kMaxQueuedFrames = 4096u;
 
     ChannelOptions opts{};
     Atomic<bool> closed{false};
@@ -93,11 +96,29 @@ struct UnixSocketChannel : IpcChannel::Impl {
     FrameStreamDecoder decoder;
     u8 read_scratch[kReadScratchBytes]{};
 
+    // Async RX mode (lazily activated only when set_wake_callback is installed).
+    // Lock ordering:
+    //   read_mutex      -> rx_queue_mutex (only during one-time transition)
+    //   wake_call_mutex -> rx_queue_mutex (if wake_fn calls try_recv)
+    // Never acquire wake_call_mutex while holding rx_queue_mutex or read_mutex.
+    Mutex wake_call_mutex{};
+    Mutex rx_queue_mutex{};
+    CondVar rx_queue_cv{};
+    Ring<Frame> rx_queue;
+    Error rx_sticky_error = Error::ok();
+    bool rx_eof = false;
+    WakeCallback wake_fn = nullptr;
+    void* wake_user_data = nullptr;
+    Atomic<bool> reader_active{false};
+    Atomic<u64> reader_tid{0ULL};
+    Thread reader_thread{};
+
     UnixSocketChannel(const detail::ChannelOps* o, Allocator* a, i32 sfd, const ChannelOptions& co) noexcept
         : IpcChannel::Impl(o, a),
           opts(co),
           fd(sfd),
-          decoder(co.max_payload_bytes, co.magic, a) {}
+          decoder(co.max_payload_bytes, co.magic, a),
+          rx_queue(a) {}
 
     ~UnixSocketChannel() noexcept {
         if (fd >= 0) {
@@ -131,7 +152,9 @@ struct UnixSocketChannel : IpcChannel::Impl {
             continue;
         }
         if (n == 0) {
-            ch->peer_eof.store(true, MemoryOrder::Release);
+            if (!ch->reader_active.load(MemoryOrder::Acquire)) {
+                ch->peer_eof.store(true, MemoryOrder::Release);
+            }
             return Error{ErrorCode::EndOfFile, 0};
         }
         const i32 err = errno;
@@ -157,7 +180,7 @@ struct UnixSocketChannel : IpcChannel::Impl {
             continue;
         }
         const Error mapped = map_errno(err);
-        if (mapped.code == ErrorCode::EndOfFile) {
+        if (mapped.code == ErrorCode::EndOfFile && !ch->reader_active.load(MemoryOrder::Acquire)) {
             ch->peer_eof.store(true, MemoryOrder::Release);
         }
         return mapped;
@@ -204,7 +227,9 @@ Error unix_send(IpcChannel::Impl* base, u16 msg_type, u32 request_id, ByteRef pa
             continue;
         }
         if (n == 0) {
-            ch->peer_eof.store(true, MemoryOrder::Release);
+            if (!ch->reader_active.load(MemoryOrder::Acquire)) {
+                ch->peer_eof.store(true, MemoryOrder::Release);
+            }
             return Error{ErrorCode::EndOfFile, 0};
         }
         const i32 err = errno;
@@ -224,14 +249,233 @@ Error unix_send(IpcChannel::Impl* base, u16 msg_type, u32 request_id, ByteRef pa
     }
 }
 
+void unix_fire_wake(UnixSocketChannel* ch) noexcept {
+    LockGuard<Mutex> wg(ch->wake_call_mutex);
+    if (ch->wake_fn != nullptr) {
+        ch->wake_fn(ch->wake_user_data);
+    }
+}
+
+void unix_reader_loop(UnixSocketChannel* ch) {
+    ch->reader_tid.store(thread_id(), MemoryOrder::Release);
+
+    while (!ch->closed.load(MemoryOrder::Acquire)) {
+        {
+            UniqueLock<Mutex> qlock(ch->rx_queue_mutex);
+            ch->rx_queue_cv.wait(qlock, [ch]() {
+                return ch->rx_queue.size() < UnixSocketChannel::kMaxQueuedFrames ||
+                       ch->closed.load(MemoryOrder::Acquire);
+            });
+            if (ch->closed.load(MemoryOrder::Acquire)) {
+                break;
+            }
+        }
+
+        if (ch->fd < 0) {
+            break;
+        }
+
+        bool pushed_any = false;
+        bool need_poll = false;
+        bool stop_loop = false;
+        Error terminal_err = Error::ok();
+        bool saw_eof = false;
+
+        for (;;) {
+            if (ch->closed.load(MemoryOrder::Acquire)) {
+                stop_loop = true;
+                break;
+            }
+            const isize n = ::recv(ch->fd, ch->read_scratch, UnixSocketChannel::kReadScratchBytes, 0);
+            if (n > 0) {
+                const Error ferr = ch->decoder.feed(ByteRef(ch->read_scratch, as<usize>(n)));
+                if (ferr.is_err()) {
+                    terminal_err = ferr;
+                    stop_loop = true;
+                    break;
+                }
+                {
+                    LockGuard<Mutex> qg(ch->rx_queue_mutex);
+                    for (;;) {
+                        auto fr = ch->decoder.next_frame(ch->alloc);
+                        if (fr.is_err()) {
+                            terminal_err = fr.error();
+                            if (ch->rx_sticky_error.is_ok()) {
+                                ch->rx_sticky_error = terminal_err;
+                            }
+                            stop_loop = true;
+                            break;
+                        }
+                        if (!fr.value().has_value()) {
+                            break;
+                        }
+                        ch->rx_queue.push_back(keel::move(*fr.value()));
+                        pushed_any = true;
+                    }
+                    if (pushed_any || stop_loop) {
+                        ch->rx_queue_cv.notify_all();
+                    }
+                }
+                if (stop_loop) {
+                    break;
+                }
+                {
+                    LockGuard<Mutex> qg(ch->rx_queue_mutex);
+                    if (ch->rx_queue.size() >= UnixSocketChannel::kMaxQueuedFrames) {
+                        break;
+                    }
+                }
+                continue;
+            }
+            if (n == 0) {
+                saw_eof = true;
+                stop_loop = true;
+                break;
+            }
+            const i32 err = errno;
+            if (err == EINTR) continue;
+            if (err == EAGAIN
+#if defined(EWOULDBLOCK) && EWOULDBLOCK != EAGAIN
+                || err == EWOULDBLOCK
+#endif
+            ) {
+                need_poll = true;
+                break;
+            }
+            if (ch->closed.load(MemoryOrder::Acquire)) {
+                stop_loop = true;
+                break;
+            }
+            const Error mapped = map_errno(err);
+            if (mapped.code == ErrorCode::EndOfFile) {
+                saw_eof = true;
+            } else {
+                terminal_err = mapped;
+            }
+            stop_loop = true;
+            break;
+        }
+
+        if (saw_eof || terminal_err.is_err()) {
+            LockGuard<Mutex> qg(ch->rx_queue_mutex);
+            if (saw_eof) {
+                ch->rx_eof = true;
+            } else if (ch->rx_sticky_error.is_ok()) {
+                ch->rx_sticky_error = terminal_err;
+            }
+            ch->rx_queue_cv.notify_all();
+        }
+
+        if (pushed_any || saw_eof || terminal_err.is_err()) {
+            unix_fire_wake(ch);
+        }
+
+        if (stop_loop) {
+            break;
+        }
+
+        if (need_poll) {
+            pollfd pfds[2]{};
+            pfds[0].fd = ch->fd;
+            pfds[0].events = POLLIN;
+            pfds[1].fd = ch->wake_fds[0];
+            pfds[1].events = POLLIN;
+            const i32 pr = ::poll(pfds, 2u, -1);
+            if (pr < 0) {
+                if (errno == EINTR) continue;
+                if (!ch->closed.load(MemoryOrder::Acquire)) {
+                    {
+                        LockGuard<Mutex> qg(ch->rx_queue_mutex);
+                        if (ch->rx_sticky_error.is_ok()) {
+                            ch->rx_sticky_error = map_errno(errno);
+                        }
+                        ch->rx_queue_cv.notify_all();
+                    }
+                    unix_fire_wake(ch);
+                }
+                break;
+            }
+            if ((pfds[1].revents & POLLIN) != 0 || ch->closed.load(MemoryOrder::Acquire)) {
+                break;
+            }
+        }
+    }
+}
+
 Result<Optional<Frame>> unix_try_recv(IpcChannel::Impl* base, Allocator* alloc) {
     auto* ch = static_cast<UnixSocketChannel*>(base);
+    if (ch->reader_active.load(MemoryOrder::Acquire)) {
+        LockGuard<Mutex> qg(ch->rx_queue_mutex);
+        if (ch->closed.load(MemoryOrder::Acquire)) {
+            return Error{ErrorCode::EndOfFile, 0};
+        }
+        if (!ch->rx_queue.empty()) {
+            const bool was_full = ch->rx_queue.size() >= UnixSocketChannel::kMaxQueuedFrames;
+            Frame f = keel::move(ch->rx_queue.front());
+            ch->rx_queue.pop_front();
+            if (was_full) {
+                ch->rx_queue_cv.notify_all();
+            }
+            if (alloc && alloc != ch->alloc) {
+                return Optional<Frame>(f.clone(alloc));
+            }
+            return Optional<Frame>(keel::move(f));
+        }
+        if (ch->rx_sticky_error.is_err()) {
+            return ch->rx_sticky_error;
+        }
+        if (ch->rx_eof) {
+            ch->peer_eof.store(true, MemoryOrder::Release);
+            return Error{ErrorCode::EndOfFile, 0};
+        }
+        return Optional<Frame>{};
+    }
     LockGuard<Mutex> guard(ch->read_mutex);
     return unix_try_recv_locked(ch, alloc);
 }
 
 Result<Frame> unix_recv(IpcChannel::Impl* base, u64 timeout_ms, Allocator* alloc) {
     auto* ch = static_cast<UnixSocketChannel*>(base);
+    if (ch->reader_active.load(MemoryOrder::Acquire)) {
+        UniqueLock<Mutex> lock(ch->rx_queue_mutex);
+        auto ready = [ch]() -> bool {
+            return !ch->rx_queue.empty() ||
+                   ch->rx_sticky_error.is_err() ||
+                   ch->rx_eof ||
+                   ch->closed.load(MemoryOrder::Acquire);
+        };
+        if (!ready()) {
+            if (timeout_ms == 0ULL) {
+                return Error{ErrorCode::TimedOut, 0};
+            }
+            if (timeout_ms == detail::kInfiniteTimeout) {
+                ch->rx_queue_cv.wait(lock, ready);
+            } else if (!ch->rx_queue_cv.wait_for_ms(lock, timeout_ms, ready)) {
+                return Error{ErrorCode::TimedOut, 0};
+            }
+        }
+        if (ch->closed.load(MemoryOrder::Acquire)) {
+            return Error{ErrorCode::EndOfFile, 0};
+        }
+        if (!ch->rx_queue.empty()) {
+            const bool was_full = ch->rx_queue.size() >= UnixSocketChannel::kMaxQueuedFrames;
+            Frame f = keel::move(ch->rx_queue.front());
+            ch->rx_queue.pop_front();
+            if (was_full) {
+                ch->rx_queue_cv.notify_all();
+            }
+            if (alloc && alloc != ch->alloc) {
+                return f.clone(alloc);
+            }
+            return f;
+        }
+        if (ch->rx_sticky_error.is_err()) {
+            return ch->rx_sticky_error;
+        }
+        ch->peer_eof.store(true, MemoryOrder::Release);
+        return Error{ErrorCode::EndOfFile, 0};
+    }
+
     LockGuard<Mutex> guard(ch->read_mutex);
 
     const u64 deadline_ns = detail::compute_deadline_ns(timeout_ms);
@@ -273,7 +517,54 @@ Result<Frame> unix_recv(IpcChannel::Impl* base, u64 timeout_ms, Allocator* alloc
 }
 
 void unix_set_wake(IpcChannel::Impl* base, WakeCallback fn, void* user_data) noexcept {
-    keel::unused(base, fn, user_data);
+    auto* ch = static_cast<UnixSocketChannel*>(base);
+    {
+        LockGuard<Mutex> wg(ch->wake_call_mutex);
+        ch->wake_fn = fn;
+        ch->wake_user_data = user_data;
+    }
+    if (fn == nullptr ||
+        ch->closed.load(MemoryOrder::Acquire) ||
+        ch->reader_active.load(MemoryOrder::Acquire)) {
+        return;
+    }
+
+    bool notify_now = false;
+    {
+        LockGuard<Mutex> rg(ch->read_mutex);
+        if (ch->closed.load(MemoryOrder::Acquire) || ch->reader_active.load(MemoryOrder::Acquire)) {
+            return;
+        }
+        {
+            LockGuard<Mutex> qg(ch->rx_queue_mutex);
+            for (;;) {
+                auto fr = ch->decoder.next_frame(ch->alloc);
+                if (fr.is_err()) {
+                    if (ch->rx_sticky_error.is_ok()) {
+                        ch->rx_sticky_error = fr.error();
+                    }
+                    break;
+                }
+                if (!fr.value().has_value()) {
+                    break;
+                }
+                ch->rx_queue.push_back(keel::move(*fr.value()));
+            }
+            notify_now = !ch->rx_queue.empty() || ch->rx_sticky_error.is_err() || ch->rx_eof;
+        }
+        ch->reader_active.store(true, MemoryOrder::Release);
+        auto thr = Thread::spawn([ch]() { unix_reader_loop(ch); }, "keel-ipc-rx", ch->alloc);
+        if (thr.is_ok()) {
+            ch->reader_thread = keel::move(thr.value());
+        } else {
+            ch->reader_active.store(false, MemoryOrder::Release);
+            notify_now = false;
+        }
+    }
+
+    if (notify_now) {
+        unix_fire_wake(ch);
+    }
 }
 
 bool unix_is_open(const IpcChannel::Impl* base) noexcept {
@@ -289,6 +580,14 @@ void unix_close(IpcChannel::Impl* base) noexcept {
     signal_wake_pipe(ch->wake_fds[1]);
     if (ch->fd >= 0) {
         ::shutdown(ch->fd, SHUT_RDWR);
+    }
+    {
+        LockGuard<Mutex> qg(ch->rx_queue_mutex);
+        ch->rx_eof = true;
+        ch->rx_queue_cv.notify_all();
+    }
+    if (ch->reader_thread.joinable() && thread_id() != ch->reader_tid.load(MemoryOrder::Acquire)) {
+        ch->reader_thread.join();
     }
     LockGuard<Mutex> rg(ch->read_mutex);
     LockGuard<Mutex> wg(ch->write_mutex);
@@ -328,6 +627,9 @@ const detail::ChannelOps kUnixOps = {
         const Error err = map_errno(errno);
         a->destroy(ch);
         return err;
+    }
+    if (opts.on_wake != nullptr) {
+        unix_set_wake(ch, opts.on_wake, opts.wake_user_data);
     }
     return IpcChannel::Impl::wrap(ch);
 }
