@@ -401,6 +401,12 @@ Result<ShmRegion> ShmRegion::open(StringRef name, ShmAccess access, Allocator* a
 #endif
 }
 
+ShmRegion::ShmRegion() noexcept = default;
+ShmRegion::~ShmRegion() noexcept = default;
+ShmRegion::ShmRegion(ShmRegion&& other) noexcept = default;
+ShmRegion& ShmRegion::operator=(ShmRegion&& other) noexcept = default;
+ShmRegion::ShmRegion(FixedPtr<Impl, 128> impl) noexcept : m_impl(keel::move(impl)) {}
+
 bool ShmRegion::is_open() const noexcept {
     return m_impl && m_impl->base != nullptr;
 }

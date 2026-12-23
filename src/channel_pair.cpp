@@ -13,6 +13,7 @@ struct PairQueue {
     CondVar cv{};
     Ring<Frame> queue{};
     bool closed = false;
+    Atomic<bool> interrupt{false};
     WakeCallback on_wake = nullptr;
     void* wake_user_data = nullptr;
 
@@ -193,6 +194,28 @@ void pair_destroy(IpcChannel::Impl* base) noexcept {
     shared->release();
 }
 
+void pair_signal_interrupt(IpcChannel::Impl* base) noexcept {
+    auto* end = static_cast<PairEnd*>(base);
+    PairQueue& tx = end->tx_queue();
+    WakeCallback wake_fn = nullptr;
+    void* wake_ud = nullptr;
+    {
+        LockGuard<Mutex> guard(tx.mutex);
+        tx.interrupt.store(true, MemoryOrder::Release);
+        wake_fn = tx.on_wake;
+        wake_ud = tx.wake_user_data;
+        tx.cv.notify_one();
+    }
+    if (wake_fn) {
+        wake_fn(wake_ud);
+    }
+}
+
+bool pair_poll_interrupt(IpcChannel::Impl* base) noexcept {
+    auto* end = static_cast<PairEnd*>(base);
+    return end->rx_queue().interrupt.exchange(false, MemoryOrder::AcqRel);
+}
+
 const detail::ChannelOps kPairOps = {
     &pair_send,
     &pair_recv,
@@ -201,6 +224,8 @@ const detail::ChannelOps kPairOps = {
     &pair_is_open,
     &pair_close,
     &pair_destroy,
+    &pair_signal_interrupt,
+    &pair_poll_interrupt,
 };
 
 } // namespace

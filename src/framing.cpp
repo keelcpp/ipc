@@ -249,6 +249,19 @@ void IpcChannel::set_wake_callback(WakeCallback fn, void* user_data) noexcept {
     }
 }
 
+void IpcChannel::signal_interrupt() noexcept {
+    if (m_impl && m_impl->ops && m_impl->ops->signal_interrupt) {
+        m_impl->ops->signal_interrupt(m_impl);
+    }
+}
+
+bool IpcChannel::poll_interrupt() noexcept {
+    if (m_impl && m_impl->ops && m_impl->ops->poll_interrupt) {
+        return m_impl->ops->poll_interrupt(m_impl);
+    }
+    return false;
+}
+
 void IpcChannel::close() noexcept {
     if (m_impl && m_impl->ops) {
         m_impl->ops->close(m_impl);

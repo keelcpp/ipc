@@ -731,6 +731,8 @@ const detail::ChannelOps kWinPipeOps = {
     &win_pipe_is_open,
     &win_pipe_close,
     &win_pipe_destroy,
+    nullptr,
+    nullptr,
 };
 
 [[nodiscard]] Result<IpcChannel> make_win_channel(HANDLE pipe, const ChannelOptions& opts, Allocator* alloc) {

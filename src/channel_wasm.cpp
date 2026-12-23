@@ -72,14 +72,45 @@ EM_JS(i32, keel_ipc_wasm_spawn_worker, (const char* url_ptr, u32 url_len, void* 
         _keel_ipc_wasm_on_message(ch_ptr, ptr, view.byteLength);
         _free(ptr);
     };
-    globalThis.__keelIpcWorkers.set(id, w);
+    let sabView = null;
+    if (typeof SharedArrayBuffer !== 'undefined' && globalThis.crossOriginIsolated) {
+        const sab = new SharedArrayBuffer(4);
+        sabView = new Int32Array(sab);
+        w.postMessage({ __keelIpcSab: sab });
+    }
+    let tokenUrl = null;
+    if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        tokenUrl = URL.createObjectURL(new Blob(['1'], { type: 'text/plain' }));
+        w.postMessage({ __keelIpcToken: tokenUrl });
+    }
+    globalThis.__keelIpcWorkers.set(id, { worker: w, sabView: sabView, tokenUrl: tokenUrl });
     return id;
 });
 
 EM_JS(void, keel_ipc_wasm_bind_scope, (void* ch_ptr), {
+    self.__keelIpcSabView = null;
+    self.__keelIpcToken = null;
     self.onmessage = function(ev) {
-        if (!(ev.data instanceof ArrayBuffer)) return;
-        const view = new Uint8Array(ev.data);
+        const d = ev.data;
+        if (d && !(d instanceof ArrayBuffer) && typeof d === 'object') {
+            if (d.__keelIpcSab) {
+                self.__keelIpcSabView = new Int32Array(d.__keelIpcSab);
+                return;
+            }
+            if (d.__keelIpcClearSab) {
+                if (self.__keelIpcSabView && typeof Atomics !== 'undefined') {
+                    Atomics.store(self.__keelIpcSabView, 0, 0);
+                }
+                return;
+            }
+            if (typeof d.__keelIpcToken === 'string') {
+                self.__keelIpcToken = d.__keelIpcToken;
+                return;
+            }
+            return;
+        }
+        if (!(d instanceof ArrayBuffer)) return;
+        const view = new Uint8Array(d);
         const ptr = _malloc(view.byteLength);
         if (!ptr) return;
         HEAPU8.set(view, ptr);
@@ -94,16 +125,69 @@ EM_JS(void, keel_ipc_wasm_post, (i32 handle_id, i32 is_scope, const u8* ptr, u32
     if (is_scope) {
         self.postMessage(copy.buffer, [copy.buffer]);
     } else if (globalThis.__keelIpcWorkers) {
-        const w = globalThis.__keelIpcWorkers.get(handle_id);
-        if (w) w.postMessage(copy.buffer, [copy.buffer]);
+        const entry = globalThis.__keelIpcWorkers.get(handle_id);
+        if (entry && entry.worker) entry.worker.postMessage(copy.buffer, [copy.buffer]);
     }
+});
+
+EM_JS(void, keel_ipc_wasm_signal_interrupt, (i32 handle_id, i32 is_scope), {
+    if (is_scope || !globalThis.__keelIpcWorkers) return;
+    const entry = globalThis.__keelIpcWorkers.get(handle_id);
+    if (!entry || !entry.worker) return;
+    if (entry.sabView && typeof Atomics !== 'undefined') {
+        Atomics.store(entry.sabView, 0, 1);
+        entry.worker.postMessage({ __keelIpcClearSab: 1 });
+    }
+    if (entry.tokenUrl && typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        const oldUrl = entry.tokenUrl;
+        const nextUrl = URL.createObjectURL(new Blob(['1'], { type: 'text/plain' }));
+        entry.tokenUrl = nextUrl;
+        entry.worker.postMessage({ __keelIpcToken: nextUrl });
+        if (typeof URL.revokeObjectURL === 'function') {
+            URL.revokeObjectURL(oldUrl);
+        }
+    }
+});
+
+EM_JS(i32, keel_ipc_wasm_poll_interrupt, (i32 is_scope), {
+    if (!is_scope) return 0;
+    if (self.__keelIpcSabView && typeof Atomics !== 'undefined') {
+        if (Atomics.exchange(self.__keelIpcSabView, 0, 0) !== 0) {
+            return 1;
+        }
+    }
+    const url = self.__keelIpcToken;
+    if (typeof url === 'string' && url.length > 0 && typeof XMLHttpRequest !== 'undefined') {
+        try {
+            const xhr = new XMLHttpRequest();
+            xhr.open('GET', url, false);
+            if (xhr.overrideMimeType) {
+                xhr.overrideMimeType('text/plain');
+            }
+            xhr.send(null);
+            if (xhr.status === 200) {
+                return 0;
+            }
+        } catch (_e) {
+            // Revoked Blob URL raises NetworkError synchronously.
+        }
+        self.__keelIpcToken = null;
+        return 1;
+    }
+    return 0;
 });
 
 EM_JS(void, keel_ipc_wasm_close, (i32 handle_id, i32 is_scope), {
     if (!is_scope && globalThis.__keelIpcWorkers) {
-        const w = globalThis.__keelIpcWorkers.get(handle_id);
-        if (w) {
-            w.terminate();
+        const entry = globalThis.__keelIpcWorkers.get(handle_id);
+        if (entry) {
+            if (entry.tokenUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+                URL.revokeObjectURL(entry.tokenUrl);
+                entry.tokenUrl = null;
+            }
+            if (entry.worker) {
+                entry.worker.terminate();
+            }
             globalThis.__keelIpcWorkers.delete(handle_id);
         }
     }
@@ -175,6 +259,18 @@ void wasm_destroy(IpcChannel::Impl* base) noexcept {
     a->destroy(ch);
 }
 
+void wasm_signal_interrupt(IpcChannel::Impl* base) noexcept {
+    auto* ch = static_cast<WasmWorkerChannel*>(base);
+    if (ch->closed.load(MemoryOrder::Acquire)) return;
+    keel_ipc_wasm_signal_interrupt(ch->handle_id, ch->is_worker_scope ? 1 : 0);
+}
+
+bool wasm_poll_interrupt(IpcChannel::Impl* base) noexcept {
+    auto* ch = static_cast<WasmWorkerChannel*>(base);
+    if (ch->closed.load(MemoryOrder::Acquire)) return false;
+    return keel_ipc_wasm_poll_interrupt(ch->is_worker_scope ? 1 : 0) != 0;
+}
+
 const detail::ChannelOps kWasmOps = {
     &wasm_send,
     &wasm_recv,
@@ -183,6 +279,8 @@ const detail::ChannelOps kWasmOps = {
     &wasm_is_open,
     &wasm_close,
     &wasm_destroy,
+    &wasm_signal_interrupt,
+    &wasm_poll_interrupt,
 };
 
 } // namespace

@@ -454,6 +454,8 @@ public:
     [[nodiscard]] Result<Optional<Frame>> try_recv(Allocator* alloc = nullptr);
 
     void set_wake_callback(WakeCallback fn, void* user_data = nullptr) noexcept;
+    void signal_interrupt() noexcept;
+    [[nodiscard]] bool poll_interrupt() noexcept;
     void close() noexcept;
 
 private:
@@ -511,13 +513,13 @@ class ShmRegion {
 public:
     struct Impl;
 
-    ShmRegion() noexcept = default;
-    ~ShmRegion() noexcept = default;
+    ShmRegion() noexcept;
+    ~ShmRegion() noexcept;
 
     ShmRegion(const ShmRegion&) = delete;
     ShmRegion& operator=(const ShmRegion&) = delete;
-    ShmRegion(ShmRegion&& other) noexcept = default;
-    ShmRegion& operator=(ShmRegion&& other) noexcept = default;
+    ShmRegion(ShmRegion&& other) noexcept;
+    ShmRegion& operator=(ShmRegion&& other) noexcept;
 
     [[nodiscard]] static Result<ShmRegion> create(
         StringRef name,
@@ -548,7 +550,7 @@ public:
     void close() noexcept;
 
 private:
-    explicit ShmRegion(FixedPtr<Impl, 128> impl) noexcept : m_impl(keel::move(impl)) {}
+    explicit ShmRegion(FixedPtr<Impl, 128> impl) noexcept;
 
     FixedPtr<Impl, 128> m_impl;
 };

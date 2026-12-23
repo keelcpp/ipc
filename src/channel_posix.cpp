@@ -612,6 +612,8 @@ const detail::ChannelOps kUnixOps = {
     &unix_is_open,
     &unix_close,
     &unix_destroy,
+    nullptr,
+    nullptr,
 };
 
 [[nodiscard]] Result<IpcChannel> make_unix_channel(i32 fd, const ChannelOptions& opts, Allocator* alloc) {

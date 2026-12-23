@@ -17,6 +17,8 @@ struct ChannelOps {
     bool (*is_open)(const IpcChannel::Impl* self) noexcept;
     void (*close)(IpcChannel::Impl* self) noexcept;
     void (*destroy)(IpcChannel::Impl* self) noexcept;
+    void (*signal_interrupt)(IpcChannel::Impl* self) noexcept;
+    bool (*poll_interrupt)(IpcChannel::Impl* self) noexcept;
 };
 
 struct ListenerOps {
