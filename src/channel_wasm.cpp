@@ -73,13 +73,12 @@ EM_JS(i32, keel_ipc_wasm_spawn_worker, (const char* url_ptr, u32 url_len, void* 
         _free(ptr);
     };
     let sabView = null;
+    let tokenUrl = null;
     if (typeof SharedArrayBuffer !== 'undefined' && globalThis.crossOriginIsolated) {
         const sab = new SharedArrayBuffer(4);
         sabView = new Int32Array(sab);
         w.postMessage({ __keelIpcSab: sab });
-    }
-    let tokenUrl = null;
-    if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    } else if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
         tokenUrl = URL.createObjectURL(new Blob(['1'], { type: 'text/plain' }));
         w.postMessage({ __keelIpcToken: tokenUrl });
     }
@@ -152,9 +151,7 @@ EM_JS(void, keel_ipc_wasm_signal_interrupt, (i32 handle_id, i32 is_scope), {
 EM_JS(i32, keel_ipc_wasm_poll_interrupt, (i32 is_scope), {
     if (!is_scope) return 0;
     if (self.__keelIpcSabView && typeof Atomics !== 'undefined') {
-        if (Atomics.exchange(self.__keelIpcSabView, 0, 0) !== 0) {
-            return 1;
-        }
+        return Atomics.exchange(self.__keelIpcSabView, 0, 0) !== 0 ? 1 : 0;
     }
     const url = self.__keelIpcToken;
     if (typeof url === 'string' && url.length > 0 && typeof XMLHttpRequest !== 'undefined') {
