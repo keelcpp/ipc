@@ -1,6 +1,6 @@
 #include "ipc_internal.hpp"
 
-#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__) && !defined(KEEL_FREESTANDING)
 
 #include "keel/atomic.h"
 #include "keel/format.h"

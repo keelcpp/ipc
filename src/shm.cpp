@@ -3,7 +3,7 @@
 #include "keel/arena.h"
 #include "keel/format.h"
 
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(KEEL_FREESTANDING)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -11,7 +11,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#elif !defined(__EMSCRIPTEN__)
+#elif !defined(__EMSCRIPTEN__) && !defined(KEEL_FREESTANDING)
 #include <errno.h> // keel-lint: ignore
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -23,7 +23,7 @@ namespace keel::ipc {
 
 namespace {
 
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(KEEL_FREESTANDING)
 
 [[nodiscard]] Error shm_map_win32_error(DWORD err) noexcept {
     switch (err) {
@@ -77,7 +77,7 @@ namespace {
     return out;
 }
 
-#elif !defined(__EMSCRIPTEN__)
+#elif !defined(__EMSCRIPTEN__) && !defined(KEEL_FREESTANDING)
 
 [[nodiscard]] Error shm_map_errno(i32 err) noexcept {
     switch (err) {
@@ -108,9 +108,9 @@ struct ShmRegion::Impl {
     usize user_size = 0u;
     usize total_size = 0u;
     u8* base = nullptr;
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(KEEL_FREESTANDING)
     HANDLE map_handle = nullptr;
-#elif !defined(__EMSCRIPTEN__)
+#elif !defined(__EMSCRIPTEN__) && !defined(KEEL_FREESTANDING)
     String os_name{};
     i32 fd = -1;
     bool is_creator = false;
@@ -125,10 +125,10 @@ struct ShmRegion::Impl {
           user_size(other.user_size),
           total_size(other.total_size),
           base(other.base)
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(KEEL_FREESTANDING)
           ,
           map_handle(other.map_handle)
-#elif !defined(__EMSCRIPTEN__)
+#elif !defined(__EMSCRIPTEN__) && !defined(KEEL_FREESTANDING)
           ,
           os_name(keel::move(other.os_name)),
           fd(other.fd),
@@ -138,9 +138,9 @@ struct ShmRegion::Impl {
         other.user_size = 0u;
         other.total_size = 0u;
         other.base = nullptr;
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(KEEL_FREESTANDING)
         other.map_handle = nullptr;
-#elif !defined(__EMSCRIPTEN__)
+#elif !defined(__EMSCRIPTEN__) && !defined(KEEL_FREESTANDING)
         other.fd = -1;
         other.is_creator = false;
 #endif
@@ -153,7 +153,7 @@ struct ShmRegion::Impl {
     ~Impl() noexcept { close_handles(); }
 
     void close_handles() noexcept {
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(KEEL_FREESTANDING)
         if (base) {
             UnmapViewOfFile(base);
             base = nullptr;
@@ -162,7 +162,7 @@ struct ShmRegion::Impl {
             CloseHandle(map_handle);
             map_handle = nullptr;
         }
-#elif !defined(__EMSCRIPTEN__)
+#elif !defined(__EMSCRIPTEN__) && !defined(KEEL_FREESTANDING)
         if (base) {
             ::munmap(base, total_size);
             base = nullptr;
@@ -192,7 +192,7 @@ Result<ShmRegion> ShmRegion::create(StringRef name, usize size, Allocator* alloc
     const usize total_size = *total_opt;
     Allocator* a = alloc ? alloc : default_allocator();
 
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(KEEL_FREESTANDING)
     ArenaTemp scratch = get_scratch(a);
     const String clean = detail::sanitize_name(name, scratch.allocator());
     const String os_name = keel::format_alloc(scratch.allocator(), "Local\\keel_shm_{}", clean);
@@ -236,7 +236,7 @@ Result<ShmRegion> ShmRegion::create(StringRef name, usize size, Allocator* alloc
     impl->base = raw;
     impl->map_handle = mh;
     return ShmRegion(keel::move(impl));
-#elif defined(__EMSCRIPTEN__)
+#elif defined(__EMSCRIPTEN__) || defined(KEEL_FREESTANDING)
     keel::unused(total_size, a);
     return Error{ErrorCode::NotSupported, 0};
 #else
@@ -284,7 +284,7 @@ Result<ShmRegion> ShmRegion::open(StringRef name, ShmAccess access, Allocator* a
     }
     Allocator* a = alloc ? alloc : default_allocator();
 
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(KEEL_FREESTANDING)
     ArenaTemp scratch = get_scratch(a);
     const String clean = detail::sanitize_name(name, scratch.allocator());
     const String os_name = keel::format_alloc(scratch.allocator(), "Local\\keel_shm_{}", clean);
@@ -332,7 +332,7 @@ Result<ShmRegion> ShmRegion::open(StringRef name, ShmAccess access, Allocator* a
     impl->base = static_cast<u8*>(full_view);
     impl->map_handle = mh;
     return ShmRegion(keel::move(impl));
-#elif defined(__EMSCRIPTEN__)
+#elif defined(__EMSCRIPTEN__) || defined(KEEL_FREESTANDING)
     keel::unused(access, a);
     return Error{ErrorCode::NotSupported, 0};
 #else

@@ -238,4 +238,20 @@ Result<Pair<IpcChannel, IpcChannel>> IpcChannel::create_pair(const ChannelOption
     return Pair<IpcChannel, IpcChannel>{IpcChannel::Impl::wrap(end_a), IpcChannel::Impl::wrap(end_b)};
 }
 
+#if defined(KEEL_FREESTANDING)
+namespace detail {
+
+Result<IpcChannel> connect_os_channel(StringRef endpoint, const ChannelOptions& opts, Allocator* alloc) {
+    keel::unused(endpoint, opts, alloc);
+    return Error{ErrorCode::NotSupported, 0};
+}
+
+Result<IpcListener> bind_os_listener(StringRef endpoint, const ChannelOptions& opts, Allocator* alloc) {
+    keel::unused(endpoint, opts, alloc);
+    return Error{ErrorCode::NotSupported, 0};
+}
+
+} // namespace detail
+#endif
+
 } // namespace keel::ipc

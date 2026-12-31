@@ -52,7 +52,7 @@ target_include_directories(keel_ipc PUBLIC
 
 target_link_libraries(keel_ipc PUBLIC keel::keel)
 
-if(NOT WIN32 AND NOT EMSCRIPTEN)
+if(NOT WIN32 AND NOT EMSCRIPTEN AND NOT KEEL_FREESTANDING AND NOT CMAKE_SYSTEM_NAME STREQUAL "Generic")
     find_package(Threads REQUIRED)
     target_link_libraries(keel_ipc PRIVATE Threads::Threads)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
